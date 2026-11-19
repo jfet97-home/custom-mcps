@@ -14,6 +14,7 @@ service's source and deployment files here, with private runtime state outside G
 | Atlassian Media | [atlassian-media/](atlassian-media/) | 9005 | Private runtime environment on the Docker container |
 | Pocket | [pocket/](pocket/) | 9011 | Private host session file mounted into Docker |
 | REA | [rea/](rea/) | 9012, Docker network only | Private `~/.config/rea-mcp/service.env` and MCPX server configuration |
+| Firecrawl Local | [firecrawl/](firecrawl/) | 9013, Docker network only | None; Firecrawl Cloud is disabled |
 
 ## Development
 
@@ -53,6 +54,12 @@ data directory outside Git; no Pocket LaunchAgent or transport adapter is used.
 REA runs directly from `rea/compose.yaml` in this checkout. MCPX connects to
 `http://rea-mcp:9012/mcp` over the shared Docker network. The container publishes
 no host port, and private credentials stay outside Git.
+
+Firecrawl Local runs from `firecrawl/compose.yaml` with the official HTTP MCP
+server and sandboxed Chromium in one container. MCPX connects to
+`http://firecrawl-mcp:9013/mcp`; the service has no host ports or mounts and uses
+`restart: unless-stopped`. Cloud forwarding is disabled. See the
+[Firecrawl setup](firecrawl/README.md) for supported operations and source pins.
 
 Teams is based on [ssasuoirafen/teams-mcp-server](https://github.com/ssasuoirafen/teams-mcp-server)
 and retains its [MIT license](teams/LICENSE). This monorepo starts with the current

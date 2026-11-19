@@ -1,0 +1,49 @@
+name: firecrawl-mcp
+
+services:
+  firecrawl-mcp:
+    build:
+      context: .
+      args:
+        VCS_REF: "${FIRECRAWL_REVISION:-unknown}"
+    image: firecrawl-mcp-local:0.1.1-mcp3.41.0
+    init: true
+    restart: unless-stopped
+    environment:
+      FIRECRAWL_CLOUD: "off"
+      FIRECRAWL_API_URL: http://127.0.0.1:3002
+      FIRECRAWL_CHROME_PATH: /usr/bin/chromium
+      FIRECRAWL_LOCAL_HOME: /tmp/firecrawl-local
+      FIRECRAWL_NO_SEARCH_FEEDBACK: "1"
+      FIRECRAWL_NO_ENDPOINT_FEEDBACK: "1"
+      HTTP_STREAMABLE_SERVER: "true"
+      HOST: 0.0.0.0
+      PORT: "9013"
+      FIRECRAWL_MCP_ALLOWED_HOSTS: firecrawl-mcp
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp.json
+    shm_size: 256m
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1g,mode=1777
+    networks: [gateway]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - Promise.all([3002,9013].map(p=>fetch('http://127.0.0.1:'+p+'/health',{signal:AbortSignal.timeout(4000)}))).then(rs=>process.exit(rs.every(r=>r.ok)?0:1)).catch(()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "2"}
+
+networks:
+  gateway:
+    external: true
+    name: "${MCPX_NETWORK:-lunar-mcpx_default}"
