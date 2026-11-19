@@ -13,7 +13,8 @@ lost when the container stops.
 Chromium runs as the unprivileged `node` user, with its browser sandbox enabled.
 `seccomp.json` comes from Microsoft's Playwright repository at commit
 `9db10d458fc69b44b6aae7d11ca5f6248befc78a`, with compatibility rules recorded
-in the profile. It permits the user namespaces the sandbox needs. Never replace
+in the profile. It permits the user namespaces and sandbox chroot Chromium needs
+with all container capabilities dropped. Never replace
 it with `seccomp=unconfined` or disable the browser sandbox.
 
 The local API listens only on container loopback at port 3002. Its default

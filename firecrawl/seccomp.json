@@ -57,8 +57,9 @@
 			"errnoRet": 38
 		},
 		{
-			"comment": "Allow create user namespaces",
+			"comment": "Allow user namespaces and Chromium's chroot inside its sandbox namespace",
 			"names": [
+				"chroot",
 				"clone",
 				"setns",
 				"unshare"
