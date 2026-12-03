@@ -99,3 +99,44 @@ async def test_existing_parent_and_deleted_reply_metadata(graph_client):
     assert len(result) == 2
     assert result[1]["deletedDateTime"] == "2026-10-12T08:34:30Z"
     assert result[1]["content"] == ""
+
+
+async def test_reply_continuation_keeps_query_and_reports_truncation(graph_client):
+    path = "/v1.0/teams/team/channels/channel/messages/parent/replies"
+    continuation = f"https://graph.microsoft.com{path}?$skiptoken=second"
+    third = f"https://graph.microsoft.com{path}?$skiptoken=third"
+
+    def handler(request):
+        if request.url.path != path:
+            return httpx.Response(200, json={"id": "parent"})
+        token = request.url.params.get("$skiptoken")
+        if token is None:
+            assert request.url.params["$top"] == "5"
+            values = [1, 2]
+            next_link = continuation
+        else:
+            assert token == "second"
+            assert "$top" not in request.url.params
+            values = [3, 4, 5]
+            next_link = third
+        return httpx.Response(200, json={
+            "value": [{"id": str(i), "messageType": "message"} for i in values],
+            "@odata.nextLink": next_link,
+        })
+
+    install_transport(graph_client, handler)
+    result = await read_thread()
+    assert result[0]["repliesTruncated"] is True
+    assert [message["id"] for message in result[1:]] == ["1", "2", "3", "4", "5"]
+
+
+async def test_reply_continuation_refuses_off_origin_url(graph_client):
+    def handler(request):
+        assert request.url.host == "graph.microsoft.com"
+        return httpx.Response(200, json={
+            "value": [], "@odata.nextLink": "https://example.net/replies"
+        })
+
+    install_transport(graph_client, handler)
+    with pytest.raises(ToolError, match="Invalid Graph reply continuation"):
+        await read_thread()

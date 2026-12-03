@@ -106,13 +106,30 @@ class GraphClient:
         return data.get("value", [])
 
     async def list_thread_replies(
-        self, team_id: str, channel_id: str, message_id: str, limit: int = 20
-    ) -> list[dict]:
-        data = await self._get(
-            f"/teams/{team_id}/channels/{channel_id}/messages/{message_id}/replies",
-            params={"$top": limit},
-        )
-        return data.get("value", [])
+        self, team_id: str, channel_id: str, message_id: str, limit: int = 100
+    ) -> tuple[list[dict], bool]:
+        if not 1 <= limit <= 250:
+            raise ValueError("Reply limit must be between 1 and 250")
+        path = f"/teams/{team_id}/channels/{channel_id}/messages/{message_id}/replies"
+        data = await self._get(path, params={"$top": min(limit, 50)})
+        replies = []
+        # Bound Graph requests even if it returns short or empty pages.
+        for page in range(5):
+            replies.extend(data.get("value", []))
+            next_link = data.get("@odata.nextLink")
+            if len(replies) >= limit or not next_link or page == 4:
+                return replies[:limit], bool(next_link or len(replies) > limit)
+            url = httpx.URL(next_link)
+            if (
+                url.scheme != "https"
+                or url.host != "graph.microsoft.com"
+                or url.port not in (None, 443)
+                or url.userinfo
+                or url.path != f"/v1.0{path}"
+            ):
+                raise GraphApiError(502, "InvalidContinuation", "Invalid Graph reply continuation")
+            data = await self._get(next_link)
+        raise AssertionError("Page loop did not return")
 
     async def get_channel_message(
         self, team_id: str, channel_id: str, message_id: str
