@@ -14,8 +14,10 @@ official X API v2. It cannot post, like, follow, or read private data.
 | `x_get_user_posts` | A user's latest posts |
 
 Full-archive search covers only the last 30 days unless `start_time` is set.
-X allows one full-archive search per second, so the server spaces them out for all
-callers. It does not retry failed requests.
+X allows one full-archive search per second and 300 per 15 minutes, so all callers
+share one queue. When the 15-minute limit is used up, archive searches fail until it
+resets. A call that is cancelled or waits over 55 seconds sends no further requests.
+The server does not retry failed requests.
 
 ## Cost
 
@@ -27,16 +29,20 @@ See [X API pricing](https://docs.x.com/x-api/getting-started/pricing).
 
 ## Credentials
 
-Create an app in the [X Developer Console](https://console.x.com) and copy its
-App-only Bearer token to `~/.config/x-mcp/service.env`, with mode `0600`:
+Create an app in the [X Developer Console](https://console.x.com). Put its App-only
+Bearer token and a random gateway secret (`openssl rand -hex 32`) in
+`~/.config/x-mcp/service.env`, with mode `0600`:
 
 ```sh
 X_BEARER_TOKEN=...
+X_MCP_HTTP_TOKEN=...
 ```
 
-`X_MCP_ENV_FILE` selects another file. The token goes only to `api.x.com`. Docker
-keeps environment values in container metadata, so anyone with access to the
-Docker engine can read it. Recreate the container after changing the token.
+`X_MCP_ENV_FILE` selects another file. The X token goes only to `api.x.com`. MCPX
+sends the gateway secret in its `Authorization: Bearer` header, so other containers
+on the shared network cannot spend X credits. Docker keeps environment values in
+container metadata, so anyone with access to the Docker engine can read them.
+Recreate the container after a change, and update MCPX if the secret changed.
 
 ## Build and start
 
@@ -50,8 +56,7 @@ docker --context desktop-linux compose ps
 
 The container uses `restart: unless-stopped`, as approved for this installation.
 It has no host ports or mounts. Register one Streamable HTTP server named `x` in
-MCPX with the URL `http://x-mcp:9014/mcp`. The endpoint has no authentication:
-any container on the gateway network can call it and use X credits.
+MCPX with the URL `http://x-mcp:9014/mcp` and the `Authorization` header above.
 
 ## Checks
 

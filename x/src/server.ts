@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -6,6 +7,8 @@ import { z } from "zod";
 import { createXClient, postIdFrom, XError, type XClient } from "./x.js";
 
 const allowedHostnames = new Set(["localhost", "127.0.0.1", "x-mcp"]);
+/* MCP clients normally give up after 60 seconds. */
+const CALL_TIMEOUT_MS = 55_000;
 const annotations = { readOnlyHint: true, openWorldHint: true };
 const cost = "Each post returned costs about $0.005 in X API credits.";
 
@@ -25,7 +28,8 @@ const reply = async (work: () => Promise<unknown>) => {
   }
 };
 
-const newMcpServer = (x: XClient): McpServer => {
+const newMcpServer = (x: XClient, disconnected: AbortSignal): McpServer => {
+  const callSignal = () => AbortSignal.any([disconnected, AbortSignal.timeout(CALL_TIMEOUT_MS)]);
   const server = new McpServer({ name: "x", version: "0.1.0" });
 
   server.registerTool("x_search_posts", {
@@ -49,14 +53,14 @@ const newMcpServer = (x: XClient): McpServer => {
     startTime: input.start_time,
     endTime: input.end_time,
     nextToken: input.next_token,
-  })));
+  }, callSignal())));
 
   server.registerTool("x_get_posts", {
     title: "Read X posts",
     description: `Read up to 100 public X posts by ID or link, with the full text of long posts and articles. ${cost}`,
     inputSchema: { posts: z.array(post).min(1).max(100) },
     annotations,
-  }, (input) => reply(async () => x.getPosts([...new Set(input.posts.map(postIdFrom))])));
+  }, (input) => reply(async () => x.getPosts([...new Set(input.posts.map(postIdFrom))], callSignal())));
 
   server.registerTool("x_get_thread", {
     title: "Read an X thread",
@@ -73,14 +77,14 @@ const newMcpServer = (x: XClient): McpServer => {
     authorOnly: input.author_only,
     maxResults: input.max_results,
     nextToken: input.next_token,
-  })));
+  }, callSignal())));
 
   server.registerTool("x_get_user", {
     title: "Read an X profile",
     description: "Read a public X profile by handle. Costs about $0.01 in X API credits.",
     inputSchema: { username },
     annotations,
-  }, (input) => reply(() => x.getUser(input.username)));
+  }, (input) => reply(() => x.getUser(input.username, callSignal())));
 
   server.registerTool("x_get_user_posts", {
     title: "Read a user's X posts",
@@ -99,7 +103,7 @@ const newMcpServer = (x: XClient): McpServer => {
     includeReposts: input.include_reposts,
     maxResults: input.max_results,
     nextToken: input.next_token,
-  })));
+  }, callSignal())));
 
   return server;
 };
@@ -117,17 +121,28 @@ const sendJson = (response: ServerResponse, status: number, value: unknown, head
 
 const handleMcpPost = async (request: IncomingMessage, response: ServerResponse, x: XClient): Promise<void> => {
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  const mcp = newMcpServer(x);
-  response.once("close", () => void mcp.close().catch(() => undefined));
+  const disconnected = new AbortController();
+  const mcp = newMcpServer(x, disconnected.signal);
+  response.once("close", () => {
+    disconnected.abort();
+    void mcp.close().catch(() => undefined);
+  });
   await mcp.connect(transport);
   await transport.handleRequest(request, response);
 };
 
-export const createHttpServer = (x: XClient): Server => createServer((request, response) => {
+const authorized = (header: string | undefined, secret: string): boolean => {
+  const expected = Buffer.from(`Bearer ${secret}`);
+  const actual = Buffer.from(header ?? "");
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+};
+
+export const createHttpServer = (x: XClient, secret: string): Server => createServer((request, response) => {
   if (!requestIsLocal(request)) return sendJson(response, 403, { error: "forbidden" });
   const path = request.url?.split("?")[0];
   if (path === "/health" && request.method === "GET") return sendJson(response, 200, { ok: true, service: "x-mcp" });
   if (path !== "/mcp") return sendJson(response, 404, { error: "not_found" });
+  if (!authorized(request.headers.authorization, secret)) return sendJson(response, 401, { error: "unauthorized" });
   if (request.method !== "POST") return sendJson(response, 405, { error: "method_not_allowed" }, { allow: "POST" });
   handleMcpPost(request, response, x).catch(() => {
     if (response.headersSent) response.destroy();
@@ -137,13 +152,14 @@ export const createHttpServer = (x: XClient): Server => createServer((request, r
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const token = process.env.X_BEARER_TOKEN?.trim();
-  if (!token) {
-    process.stderr.write("x-mcp needs X_BEARER_TOKEN.\n");
+  const secret = process.env.X_MCP_HTTP_TOKEN?.trim();
+  if (!token || !secret) {
+    process.stderr.write("x-mcp needs X_BEARER_TOKEN and X_MCP_HTTP_TOKEN.\n");
     process.exit(1);
   }
   const host = process.env.X_MCP_HOST ?? "127.0.0.1";
   const port = Number(process.env.X_MCP_PORT ?? 9014);
-  const server = createHttpServer(createXClient(token));
+  const server = createHttpServer(createXClient(token), secret);
   server.listen(port, host, () => process.stdout.write(`x-mcp listening on ${host}:${port}\n`));
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
