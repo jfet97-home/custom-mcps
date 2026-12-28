@@ -19,6 +19,10 @@ share one queue. When the 15-minute limit is used up, archive searches fail unti
 resets. A call that is cancelled or waits over 55 seconds sends no further requests.
 The server does not retry failed requests.
 
+The server is stateless, so it stops a call when its connection closes, but it cannot
+act on an MCP `notifications/cancelled` message. MCPX does not forward the
+cancellations of its clients.
+
 ## Cost
 
 X bills each resource returned: $0.005 per post and $0.010 per profile when this

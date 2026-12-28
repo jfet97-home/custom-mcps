@@ -2,7 +2,7 @@ const API_ORIGIN = "https://api.x.com";
 const ARCHIVE_PATH = "/2/tweets/search/all";
 const REQUEST_TIMEOUT_MS = 30_000;
 const SNOWFLAKE_EPOCH_MS = 1_288_834_974_657n;
-const FIRST_SNOWFLAKE_ID = 29_700_859_247n;
+const LAST_SEQUENTIAL_ID = 29_700_859_247n;
 const ARCHIVE_START = "2006-03-21T00:00:00Z";
 
 const POST_PARAMS = {
@@ -53,6 +53,7 @@ type RawResponse<T> = {
 export type Post = {
   id: string;
   url: string;
+  authorId?: string;
   author?: { username: string; name: string };
   createdAt?: string;
   lang?: string;
@@ -90,6 +91,8 @@ export type XClient = {
   getThread: (input: ThreadInput, signal: AbortSignal) => Promise<PostPage & { conversationId: string }>;
   getUser: (username: string, signal: AbortSignal) => Promise<Record<string, unknown>>;
   getUserPosts: (input: UserPostsInput, signal: AbortSignal) => Promise<PostPage>;
+  /** Sends nothing more to X. Requests already sent can finish. */
+  stop: () => void;
 };
 
 export const postIdFrom = (value: string): string => {
@@ -105,7 +108,7 @@ export const postIdFrom = (value: string): string => {
  */
 export const startTimeFrom = (postId: string): string => {
   const id = BigInt(postId);
-  if (id < FIRST_SNOWFLAKE_ID) return ARCHIVE_START;
+  if (id <= LAST_SEQUENTIAL_ID) return ARCHIVE_START;
   return new Date(Number((id >> 22n) + SNOWFLAKE_EPOCH_MS)).toISOString().replace(/\.\d{3}Z$/, "Z");
 };
 
@@ -115,6 +118,7 @@ const toPost = (raw: RawPost, users: Map<string, RawUser>): Post => {
   return {
     id: raw.id,
     url: `https://x.com/${author?.username ?? "i"}/status/${raw.id}`,
+    authorId: raw.author_id,
     ...(author && { author: { username: author.username, name: author.name } }),
     createdAt: raw.created_at,
     lang: raw.lang,
@@ -158,6 +162,8 @@ const resetFrom = (headers: Headers): number | undefined => {
 const rateLimited = (resetAt: number | undefined, detail = ""): XError =>
   new XError("rate_limited", `X rate limit reached.${resetAt ? ` Try again after ${new Date(resetAt).toISOString()}.` : ""} ${detail}`.trim());
 
+const notSent = (): XError => new XError("cancelled", "The call was cancelled or waited too long. This request was not sent to X.");
+
 const failureFrom = ({ status, headers }: Response, body: RawProblem | undefined): XError => {
   const detail = body?.detail ?? body?.title ?? "No details from X.";
   if (status === 402 || body?.type?.endsWith("/usage-capped")) return new XError("no_credits", `X API credits or the usage cap are used up. ${detail}`);
@@ -170,9 +176,10 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
   /* X allows one full-archive search per second and 300 per 15 minutes for the whole app, so parallel agents share this queue. */
   let archiveQueue: Promise<void> = Promise.resolve();
   let archivePausedUntil = 0;
+  let stopped = false;
 
   const get = async <T>(path: string, params: Record<string, string | undefined>, signal: AbortSignal): Promise<RawResponse<T>> => {
-    if (signal.aborted) throw new XError("cancelled", "The call was cancelled or waited too long. This request was not sent to X.");
+    if (signal.aborted || stopped) throw notSent();
     const url = new URL(path, API_ORIGIN);
     for (const [key, value] of Object.entries(params)) if (value !== undefined) url.searchParams.set(key, value);
     let response: Response;
@@ -183,12 +190,12 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
         redirect: "error",
         signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       });
+      if (path === ARCHIVE_PATH && (response.status === 429 || response.headers.get("x-rate-limit-remaining") === "0")) {
+        archivePausedUntil = resetFrom(response.headers) ?? archivePausedUntil;
+      }
       body = await response.json().catch(() => undefined);
     } catch {
       throw new XError("unreachable", "X did not answer. The request may still have used credits.");
-    }
-    if (path === ARCHIVE_PATH && response.headers.get("x-rate-limit-remaining") === "0") {
-      archivePausedUntil = Number(response.headers.get("x-rate-limit-reset")) * 1000;
     }
     if (!response.ok) throw failureFrom(response, body as RawProblem | undefined);
     if (typeof body !== "object" || body === null) throw new XError("invalid_response", "X returned an unreadable response.");
@@ -196,17 +203,18 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
   };
 
   const searchArchive = async (params: Record<string, string | undefined>, signal: AbortSignal): Promise<RawResponse<RawPost[]>> => {
-    let release = (): void => undefined;
-    const turn = archiveQueue;
-    archiveQueue = new Promise((resolve) => { release = resolve; });
-    await turn;
-    if (signal.aborted || Date.now() < archivePausedUntil) {
-      release();
-      if (!signal.aborted) throw rateLimited(archivePausedUntil);
-    } else {
-      setTimeout(release, archiveIntervalMs);
-    }
-    return get<RawPost[]>(ARCHIVE_PATH, params, signal);
+    if (signal.aborted) throw notSent();
+    const turn = archiveQueue.then(() => {
+      if (signal.aborted || stopped) throw notSent();
+      if (Date.now() < archivePausedUntil) throw rateLimited(archivePausedUntil);
+      const response = get<RawPost[]>(ARCHIVE_PATH, params, signal);
+      response.catch(() => undefined);
+      /* The wrapper lets the next search start after the interval instead of after this response. */
+      return { response };
+    });
+    archiveQueue = turn.then(() => new Promise((resolve) => setTimeout(resolve, archiveIntervalMs)), () => undefined);
+    const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(notSent()), { once: true }));
+    return (await Promise.race([turn, aborted])).response;
   };
 
   const lookupUser = async (username: string, fields: string, signal: AbortSignal): Promise<RawUser> => {
@@ -220,6 +228,7 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
 
   return {
     getPosts,
+    stop: () => { stopped = true; },
 
     search: async ({ query, scope, sortOrder, maxResults, startTime, endTime, nextToken }, signal) => {
       if (scope === "recent" && query.length > 512) throw new XError("invalid_query", "A recent search query can have at most 512 characters.");
@@ -242,17 +251,17 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
       const { conversationId } = post;
       const first = conversationId === post.id ? start : await getPosts([conversationId], signal);
       const root = first.posts[0];
-      const author = root?.author?.username;
-      if (authorOnly && !author) throw new XError("post_unavailable", "The first post of this thread is unavailable, so its author is unknown.");
+      const authorId = root?.authorId;
+      if (authorOnly && !authorId) throw new XError("post_unavailable", "The first post of this thread is unavailable, so its author is unknown.");
       const replies = toPage(await searchArchive({
-        query: `conversation_id:${conversationId}${authorOnly ? ` from:${author}` : ""}`,
+        query: `conversation_id:${conversationId}${authorOnly ? ` from:${authorId}` : ""}`,
         start_time: startTimeFrom(conversationId),
         sort_order: "recency",
         max_results: String(maxResults),
         next_token: nextToken,
         ...POST_PARAMS,
       }, signal));
-      const known = [root, post].filter((item) => item !== undefined && (!authorOnly || item.author?.username === author)) as Post[];
+      const known = [root, post].filter((item) => item !== undefined && (!authorOnly || item.authorId === authorId)) as Post[];
       const posts = new Map([...known, ...replies.posts].map((item) => [item.id, item]));
       const unavailable = [...new Set([start, first, replies])].flatMap((page) => page.unavailable ?? []);
       return {

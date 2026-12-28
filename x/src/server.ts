@@ -159,10 +159,12 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   }
   const host = process.env.X_MCP_HOST ?? "127.0.0.1";
   const port = Number(process.env.X_MCP_PORT ?? 9014);
-  const server = createHttpServer(createXClient(token), secret);
+  const x = createXClient(token);
+  const server = createHttpServer(x, secret);
   server.listen(port, host, () => process.stdout.write(`x-mcp listening on ${host}:${port}\n`));
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
+      x.stop();
       server.close(() => process.exit(0));
       server.closeIdleConnections();
       setTimeout(() => process.exit(1), 5_000).unref();

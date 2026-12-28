@@ -36,7 +36,7 @@ test("accepts post IDs and X links only", () => {
 
 test("reads the creation time from a post ID", () => {
   assert.equal(startTimeFrom("2042292197287215230"), "2026-04-09T17:22:58Z");
-  assert.equal(startTimeFrom("20"), "2006-03-21T00:00:00Z");
+  for (const sequential of ["20", "29700859247"]) assert.equal(startTimeFrom(sequential), "2006-03-21T00:00:00Z");
 });
 
 test("returns full long posts, articles, links and unavailable posts", async () => {
@@ -68,7 +68,7 @@ test("a thread starts at the first post and searches from its date", async () =>
   assert.deepEqual(thread.posts.map(({ id }) => id), [ROOT, REPLY, "2039900000000000000"]);
   assert.equal(thread.nextToken, "more");
   const query = calls.at(-1)?.url.searchParams;
-  assert.equal(query?.get("query"), `conversation_id:${ROOT} from:ada`);
+  assert.equal(query?.get("query"), `conversation_id:${ROOT} from:1`);
   assert.equal(query?.get("start_time"), startTimeFrom(ROOT));
 });
 
@@ -94,6 +94,13 @@ test("a thread with a deleted first post still returns replies and says so", asy
   assert.deepEqual(thread.unavailable, [{ id: ROOT, reason: "Deleted" }]);
 });
 
+test("an author-only thread works when X leaves out the author details", async () => {
+  const { impl } = fakeFetch((url) => ({ body: { data: [rawPost(url.searchParams.get("ids") ?? REPLY)], errors: [{ resource_id: "1", detail: "No user" }] } }));
+  const thread = await createXClient(TOKEN, impl, 0).getThread({ postId: ROOT, authorOnly: true, maxResults: 50 }, signal);
+  assert.deepEqual(thread.posts.map(({ id }) => id), [ROOT, REPLY]);
+  assert.equal(thread.unavailable?.[0]?.reason, "No user");
+});
+
 test("parallel full-archive searches are spaced, also after a failure", async () => {
   let count = 0;
   const { impl, calls } = fakeFetch(() => (++count === 1 ? { status: 503, body: { title: "Down" } } : { body: { data: [] } }));
@@ -113,6 +120,47 @@ test("a cancelled archive search is never sent and does not block the next one",
   cancelled.abort();
   await Promise.all([first, second, third]);
   assert.equal(calls.length, 2);
+});
+
+test("a deadline ends the wait in the archive queue", async () => {
+  const { impl, calls } = fakeFetch(() => ({ body: { data: [] } }));
+  const client = createXClient(TOKEN, impl, 300);
+  await client.search(search, signal);
+  const startedAt = performance.now();
+  await assert.rejects(client.search(search, AbortSignal.timeout(20)), { code: "cancelled" });
+  assert.ok(performance.now() - startedAt < 200);
+  assert.equal(calls.length, 1);
+});
+
+test("shutdown lets a sent request finish but sends nothing more", async () => {
+  let answer = (): void => undefined;
+  let calls = 0;
+  const impl = (() => {
+    calls += 1;
+    return new Promise<Response>((resolve) => { answer = () => resolve(new Response(JSON.stringify({ data: [rawPost(ROOT)] }))); });
+  }) as typeof fetch;
+  const client = createXClient(TOKEN, impl, 20);
+  const sent = client.search(search, signal);
+  const queued = assert.rejects(client.search(search, signal), { code: "cancelled" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  client.stop();
+  answer();
+  assert.equal((await sent).posts.length, 1);
+  await queued;
+  await assert.rejects(client.getPosts([ROOT], signal), { code: "cancelled" });
+  assert.equal(calls, 1);
+});
+
+test("a 429 pauses the archive for the retry-after time, before its body arrives", async () => {
+  let calls = 0;
+  const impl = (async () => {
+    calls += 1;
+    const body = new ReadableStream({ start: (controller) => void setTimeout(() => { controller.enqueue(new TextEncoder().encode("{}")); controller.close(); }, 60) });
+    return new Response(body, { status: 429, headers: { "retry-after": "60" } });
+  }) as typeof fetch;
+  const client = createXClient(TOKEN, impl, 10);
+  await Promise.all([1, 2].map(() => assert.rejects(client.search(search, signal), { code: "rate_limited" })));
+  assert.equal(calls, 1);
 });
 
 test("archive searches stop until the 15-minute window resets", async () => {
