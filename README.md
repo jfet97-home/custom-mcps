@@ -15,6 +15,7 @@ service's source and deployment files here, with private runtime state outside G
 | Pocket | [pocket/](pocket/) | 9011 | Private host session file mounted into Docker |
 | REA | [rea/](rea/) | 9012, Docker network only | Private `~/.config/rea-mcp/service.env` and MCPX server configuration |
 | Firecrawl Local | [firecrawl/](firecrawl/) | 9013, Docker network only | None; Firecrawl Cloud is disabled |
+| X | [x/](x/) | 9014, Docker network only | Private `~/.config/x-mcp/service.env` |
 
 ## Development
 
@@ -33,6 +34,9 @@ host browser login once, then deploy its Docker service; see [Pocket setup](pock
 REA contains Docker deployment configuration for pinned REA and Supergateway
 packages. Validate Compose and Docker build checks, then build and verify a
 supported tool through MCPX; see [REA setup](rea/README.md).
+
+For X, use the same npm checks inside `x/`. Its tests spend no X API credits;
+see [X setup](x/README.md).
 
 ## Deployment
 
@@ -60,6 +64,10 @@ server and sandboxed Chromium in one container. MCPX connects to
 `http://firecrawl-mcp:9013/mcp`; the service has no host ports or mounts and uses
 `restart: unless-stopped`. Cloud forwarding is disabled. See the
 [Firecrawl setup](firecrawl/README.md) for supported operations and source pins.
+
+X runs from `x/compose.yaml` with `restart: unless-stopped`. MCPX connects to
+`http://x-mcp:9014/mcp`; the service has no host ports or mounts. It is read-only,
+but each read uses paid X API credits. See the [X setup](x/README.md).
 
 Teams is based on [ssasuoirafen/teams-mcp-server](https://github.com/ssasuoirafen/teams-mcp-server)
 and retains its [MIT license](teams/LICENSE). This monorepo starts with the current

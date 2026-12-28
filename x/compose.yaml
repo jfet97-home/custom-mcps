@@ -1,0 +1,31 @@
+name: x-mcp
+
+services:
+  x-mcp:
+    build:
+      context: .
+      args:
+        VCS_REF: "${X_MCP_REVISION:-unknown}"
+    image: x-mcp-local:0.1.0
+    init: true
+    restart: unless-stopped
+    env_file:
+      - "${X_MCP_ENV_FILE:-${HOME}/.config/x-mcp/service.env}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [gateway]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:9014/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "2"}
+
+networks:
+  gateway:
+    external: true
+    name: "${MCPX_NETWORK:-lunar-mcpx_default}"

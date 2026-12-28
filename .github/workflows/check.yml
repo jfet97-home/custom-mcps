@@ -80,3 +80,22 @@ jobs:
       - run: bash -n start.sh
       - run: docker compose config --quiet
       - run: docker buildx build --check .
+
+  x:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: x
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: x/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: docker buildx build --check .
+      - run: docker build -t x-mcp-local:check .
