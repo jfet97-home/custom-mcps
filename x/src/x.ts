@@ -177,6 +177,9 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
   let archiveQueue: Promise<void> = Promise.resolve();
   let archivePausedUntil = 0;
   let stopped = false;
+  const requireOpenArchive = (): void => {
+    if (Date.now() < archivePausedUntil) throw rateLimited(archivePausedUntil);
+  };
 
   const get = async <T>(path: string, params: Record<string, string | undefined>, signal: AbortSignal): Promise<RawResponse<T>> => {
     if (signal.aborted || stopped) throw notSent();
@@ -191,7 +194,7 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
         signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       });
       if (path === ARCHIVE_PATH && (response.status === 429 || response.headers.get("x-rate-limit-remaining") === "0")) {
-        archivePausedUntil = resetFrom(response.headers) ?? archivePausedUntil;
+        archivePausedUntil = Math.max(archivePausedUntil, resetFrom(response.headers) ?? 0);
       }
       body = await response.json().catch(() => undefined);
     } catch {
@@ -206,7 +209,7 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
     if (signal.aborted) throw notSent();
     const turn = archiveQueue.then(() => {
       if (signal.aborted || stopped) throw notSent();
-      if (Date.now() < archivePausedUntil) throw rateLimited(archivePausedUntil);
+      requireOpenArchive();
       const response = get<RawPost[]>(ARCHIVE_PATH, params, signal);
       response.catch(() => undefined);
       /* The wrapper lets the next search start after the interval instead of after this response. */
@@ -245,6 +248,8 @@ export const createXClient = (token: string, fetchImpl: typeof fetch = fetch, ar
     },
 
     getThread: async ({ postId, authorOnly, maxResults, nextToken }, signal) => {
+      /* A thread needs the archive, so do not pay for the first lookups while it is paused. */
+      requireOpenArchive();
       const start = await getPosts([postId], signal);
       const post = start.posts[0];
       if (!post?.conversationId) throw new XError("post_unavailable", start.unavailable?.[0]?.reason ?? `Post unavailable: ${postId}`);

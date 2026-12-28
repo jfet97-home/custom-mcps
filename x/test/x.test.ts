@@ -169,9 +169,26 @@ test("archive searches stop until the 15-minute window resets", async () => {
   const client = createXClient(TOKEN, impl, 0);
   await client.search(search, signal);
   await assert.rejects(client.search(search, signal), { code: "rate_limited" });
+  await assert.rejects(client.getThread({ postId: REPLY, authorOnly: false, maxResults: 50 }, signal), { code: "rate_limited" });
   assert.equal(calls.length, 1);
   await client.search({ ...search, scope: "recent" }, signal);
   assert.equal(calls.length, 2);
+});
+
+test("a late short retry-after does not shorten a longer archive pause", async () => {
+  const answers: ((response: Response) => void)[] = [];
+  const impl = (() => new Promise<Response>((resolve) => answers.push(resolve))) as typeof fetch;
+  const client = createXClient(TOKEN, impl, 0);
+  const calls = [1, 2].map(() => assert.rejects(client.search(search, signal), { code: "rate_limited" }));
+  while (answers.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+  const limited = (seconds: string) => new Response("{}", { status: 429, headers: { "retry-after": seconds } });
+  answers[0]!(limited("600"));
+  await calls[0];
+  answers[1]!(limited("0.001"));
+  await calls[1];
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await assert.rejects(client.search(search, signal), { code: "rate_limited" });
+  assert.equal(answers.length, 2);
 });
 
 test("rejects a recent query over 512 characters without a request", async () => {
