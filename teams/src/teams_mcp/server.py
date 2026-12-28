@@ -493,21 +493,26 @@ async def list_channel_messages(team_id: str, channel_id: str, limit: int = 20) 
 # Annotations: readOnlyHint=True, openWorldHint=True
 @mcp.tool()
 async def list_thread_replies(
-    team_id: str, channel_id: str, message_id: str, limit: int = 20
+    team_id: str, channel_id: str, message_id: str, limit: int = 100
 ) -> str:
     """List replies in a channel message thread.
 
     Use list_channel_messages to get the parent message_id (a top-level message).
-    Returns the parent message followed by up to `limit` replies from one Graph page;
-    later replies are not fetched and nothing marks the cut. System messages are
+    Returns the parent followed by up to `limit` replies (1 to 250) across up to
+    five Graph pages. The parent has repliesTruncated=true if more replies remain.
+    System messages are
     excluded. If Graph returns 404 for the parent, its entry has parentUnavailable
     and parentReadError; surviving replies are still returned. A parent 404 alone
     does not prove deletion. Deleted messages include deletedDateTime when available.
     """
+    if not 1 <= limit <= 250:
+        raise ToolError("Reply limit must be between 1 and 250")
     _init_if_needed()
     client = _require_auth()
     try:
-        replies = await client.list_thread_replies(team_id, channel_id, message_id, limit=limit)
+        replies, truncated = await client.list_thread_replies(
+            team_id, channel_id, message_id, limit=limit
+        )
         try:
             parent = _format_message(
                 await client.get_channel_message(team_id, channel_id, message_id)
@@ -529,6 +534,8 @@ async def list_thread_replies(
             }
     except GraphApiError as exc:
         raise ToolError(str(exc)) from exc
+    if truncated:
+        parent["repliesTruncated"] = True
     result = [parent] + [
         _format_message(m)
         for m in replies
