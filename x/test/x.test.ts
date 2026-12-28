@@ -39,6 +39,30 @@ test("reads the creation time from a post ID", () => {
   for (const sequential of ["20", "29700859247"]) assert.equal(startTimeFrom(sequential), "2006-03-21T00:00:00Z");
 });
 
+test("returns the pictures and the best MP4 of a post", async () => {
+  const video = [
+    { content_type: "application/x-mpegURL", url: "https://video.example/list.m3u8" },
+    { content_type: "video/mp4", bit_rate: 256000, url: "https://video.example/small.mp4" },
+    { content_type: "video/mp4", bit_rate: 2176000, url: "https://video.example/large.mp4" },
+  ];
+  const { impl, calls } = fakeFetch(() => ({
+    body: {
+      data: [rawPost(ROOT, { attachments: { media_keys: ["7_1", "3_2", "3_missing"] } }), rawPost(REPLY)],
+      includes: { users, media: [
+        { media_key: "3_2", type: "photo", url: "https://pbs.example/a.jpg", alt_text: "A cat", width: 10, height: 20 },
+        { media_key: "7_1", type: "video", preview_image_url: "https://pbs.example/p.jpg", duration_ms: 9000, variants: video },
+      ] },
+    },
+  }));
+  const [post, plain] = (await createXClient(TOKEN, impl).getPosts([ROOT, REPLY], signal)).posts;
+  assert.deepEqual(JSON.parse(JSON.stringify(post?.media)), [
+    { type: "video", imageUrl: "https://pbs.example/p.jpg", videoUrl: "https://video.example/large.mp4", durationMs: 9000 },
+    { type: "photo", imageUrl: "https://pbs.example/a.jpg", altText: "A cat", width: 10, height: 20 },
+  ]);
+  assert.equal(plain?.media, undefined);
+  assert.match(calls[0]?.url.searchParams.get("expansions") ?? "", /attachments\.media_keys/);
+});
+
 test("returns full long posts, articles, links and unavailable posts", async () => {
   const { impl, calls } = fakeFetch(() => ({
     body: {

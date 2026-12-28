@@ -13,6 +13,9 @@ official X API v2. It cannot post, like, follow, or read private data.
 | `x_get_user` | A public profile |
 | `x_get_user_posts` | A user's latest posts |
 
+Posts carry links to their pictures and to the MP4 file of a video. The server does not download
+them.
+
 Full-archive search covers only the last 30 days unless `start_time` is set.
 X allows one full-archive search per second and 300 per 15 minutes, so all callers
 share one queue. When the 15-minute limit is used up, archive searches fail until it

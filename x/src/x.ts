@@ -6,8 +6,9 @@ const LAST_SEQUENTIAL_ID = 29_700_859_247n;
 const ARCHIVE_START = "2006-03-21T00:00:00Z";
 
 const POST_PARAMS = {
-  "post.fields": "article,conversation_id,created_at,entities,lang,note_post,public_metrics,referenced_posts",
-  expansions: "author_id",
+  "post.fields": "article,attachments,conversation_id,created_at,entities,lang,note_post,public_metrics,referenced_posts",
+  expansions: "attachments.media_keys,author_id",
+  "media.fields": "alt_text,duration_ms,height,preview_image_url,type,url,variants,width",
   "user.fields": "name,username",
 };
 
@@ -29,6 +30,17 @@ type RawUser = {
   verified_type?: string;
   public_metrics?: Record<string, number>;
 };
+type RawMedia = {
+  media_key: string;
+  type: string;
+  url?: string;
+  preview_image_url?: string;
+  alt_text?: string;
+  duration_ms?: number;
+  width?: number;
+  height?: number;
+  variants?: { bit_rate?: number; content_type?: string; url?: string }[];
+};
 type RawPost = {
   id: string;
   text: string;
@@ -39,17 +51,29 @@ type RawPost = {
   entities?: { urls?: RawUrl[] };
   note_post?: { text?: string; entities?: { urls?: RawUrl[] } };
   article?: { title?: string; plain_text?: string; entities?: { code?: { code?: string }[] } };
+  attachments?: { media_keys?: string[] };
   public_metrics?: Record<string, number>;
   referenced_posts?: { type: string; id: string }[];
 };
 type RawProblem = { type?: string; title?: string; detail?: string; resource_id?: string; value?: string };
 type RawResponse<T> = {
   data?: T;
-  includes?: { users?: RawUser[] };
+  includes?: { users?: RawUser[]; media?: RawMedia[] };
   errors?: RawProblem[];
   meta?: { next_token?: string };
 };
 
+export type Media = {
+  type: string;
+  /** The picture, or the preview picture of a video */
+  imageUrl?: string;
+  /** The MP4 file with the highest bit rate */
+  videoUrl?: string;
+  altText?: string;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+};
 export type Post = {
   id: string;
   url: string;
@@ -60,6 +84,7 @@ export type Post = {
   text: string;
   article?: { title?: string; text?: string; codeBlocks: string[] };
   links: string[];
+  media?: Media[];
   conversationId?: string;
   references: { type: string; id: string }[];
   metrics?: Record<string, number>;
@@ -112,9 +137,23 @@ export const startTimeFrom = (postId: string): string => {
   return new Date(Number((id >> 22n) + SNOWFLAKE_EPOCH_MS)).toISOString().replace(/\.\d{3}Z$/, "Z");
 };
 
-const toPost = (raw: RawPost, users: Map<string, RawUser>): Post => {
+const toMedia = (raw: RawMedia): Media => {
+  const videos = (raw.variants ?? []).filter((variant) => variant.content_type === "video/mp4" && variant.url);
+  return {
+    type: raw.type,
+    imageUrl: raw.url ?? raw.preview_image_url,
+    videoUrl: videos.sort((a, b) => (b.bit_rate ?? 0) - (a.bit_rate ?? 0))[0]?.url,
+    altText: raw.alt_text,
+    durationMs: raw.duration_ms,
+    width: raw.width,
+    height: raw.height,
+  };
+};
+
+const toPost = (raw: RawPost, users: Map<string, RawUser>, media: Map<string, RawMedia>): Post => {
   const author = raw.author_id ? users.get(raw.author_id) : undefined;
   const urls = raw.note_post?.entities?.urls ?? raw.entities?.urls ?? [];
+  const attached = (raw.attachments?.media_keys ?? []).flatMap((key) => media.get(key) ?? []);
   return {
     id: raw.id,
     url: `https://x.com/${author?.username ?? "i"}/status/${raw.id}`,
@@ -132,6 +171,7 @@ const toPost = (raw: RawPost, users: Map<string, RawUser>): Post => {
       },
     }),
     links: [...new Set(urls.flatMap((url) => url.expanded_url ?? []))],
+    ...(attached.length > 0 && { media: attached.map(toMedia) }),
     conversationId: raw.conversation_id,
     references: raw.referenced_posts ?? [],
     metrics: raw.public_metrics,
@@ -140,8 +180,9 @@ const toPost = (raw: RawPost, users: Map<string, RawUser>): Post => {
 
 const toPage = (response: RawResponse<RawPost[]>): PostPage => {
   const users = new Map((response.includes?.users ?? []).map((user) => [user.id, user]));
+  const media = new Map((response.includes?.media ?? []).map((item) => [item.media_key, item]));
   return {
-    posts: (response.data ?? []).map((raw) => toPost(raw, users)),
+    posts: (response.data ?? []).map((raw) => toPost(raw, users, media)),
     ...(response.meta?.next_token && { nextToken: response.meta.next_token }),
     ...(response.errors?.length && {
       unavailable: response.errors.map((problem) => ({
